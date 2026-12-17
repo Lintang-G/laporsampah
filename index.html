@@ -9,7 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
+  <!-- Supabase SDK -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -74,7 +75,7 @@
   <div class="bg-[#141413] text-[#F4F3EE] text-xs font-mono py-1.5 px-4 border-b-2 border-[#141413] flex flex-wrap justify-between items-center gap-2">
     <div class="flex items-center gap-2">
       <span class="inline-block w-2 h-2 bg-[#C8102E] animate-pulse"></span>
-      <span>ZONA PEMANTAUAN: AREA DALAM KAMPUS TELKOM UNIVERSITY BANDUNG (LOCAL DB)</span>
+      <span>ZONA PEMANTAUAN: AREA DALAM KAMPUS TELKOM UNIVERSITY BANDUNG (SUPABASE)</span>
     </div>
     <div id="live-clock" class="text-[#F4F3EE]/80">MEMUAT WAKTU...</div>
   </div>
@@ -263,7 +264,7 @@
             <textarea id="report-desc" rows="2" required placeholder="Jelaskan kondisi yang terlihat pada foto..." class="w-full bg-[#F4F3EE] border-2 border-[#141413] px-3 py-2 text-sm focus:outline-none focus:bg-white"></textarea>
           </div>
 
-          <button type="submit" class="w-full brutal-btn bg-[#141413] hover:bg-[#C8102E] text-white font-mono text-xs sm:text-sm font-bold py-3 px-4 uppercase tracking-wider cursor-pointer">
+          <button type="submit" id="submit-report-btn" class="w-full brutal-btn bg-[#141413] hover:bg-[#C8102E] text-white font-mono text-xs sm:text-sm font-bold py-3 px-4 uppercase tracking-wider cursor-pointer">
             KIRIM FOTO LAPORAN
           </button>
         </form>
@@ -292,7 +293,7 @@
             </button>
           </div>
 
-          <select id="filter-status" onchange="renderAll()" class="bg-white border-2 border-[#141413] px-2.5 py-1.5 font-mono text-xs font-bold">
+          <select id="filter-status" onchange="renderReportsBoard()" class="bg-white border-2 border-[#141413] px-2.5 py-1.5 font-mono text-xs font-bold">
             <option value="ALL">SEMUA STATUS</option>
             <option value="terkonfirmasi">KRITIS / TERKONFIRMASI</option>
             <option value="diproses">DALAM PENANGANAN</option>
@@ -394,18 +395,14 @@
         <span class="font-mono text-xs font-bold uppercase">AKSES PETUGAS / ADMIN</span>
         <button type="button" onclick="closeAdminModal()" class="font-mono text-xs bg-[#141413] px-2 py-0.5 font-bold cursor-pointer">X</button>
       </div>
-      <form onsubmit="verifyAdminPin(event)" class="p-5 space-y-3.5">
+      <div class="p-5 space-y-3.5">
         <p class="text-xs text-[#575652]">
-          Masukkan PIN admin lokal untuk membuka konsol verifikasi (default: <span class="font-mono font-bold text-[#141413]">telu-admin</span>).
+          Mode admin terverifikasi otomatis dari akun Supabase kamu yang memiliki <span class="font-mono font-bold text-[#141413]">role = 'admin'</span> di tabel <span class="font-mono">profiles</span>.
         </p>
-        <div>
-          <label class="block font-mono text-xs font-bold uppercase mb-1">PIN ADMIN *</label>
-          <input type="password" id="admin-pin-input" required placeholder="Masukkan PIN admin" class="w-full bg-[#F4F3EE] border-2 border-[#141413] px-3 py-2 font-mono text-sm focus:outline-none focus:bg-white">
-        </div>
-        <button type="submit" class="w-full brutal-btn bg-[#1D4ED8] text-white font-mono text-xs font-bold py-2.5 uppercase cursor-pointer">
-          VERIFIKASI & BUKA PANEL ADMIN
+        <button type="button" onclick="verifyAdminAccess()" class="w-full brutal-btn bg-[#1D4ED8] text-white font-mono text-xs font-bold py-2.5 uppercase cursor-pointer">
+          CEK & BUKA PANEL ADMIN
         </button>
-      </form>
+      </div>
     </div>
   </div>
 
@@ -460,15 +457,14 @@
   </div>
 
   <script>
-    const DB_KEYS = {
-      USERS: 'telu_sampah_users_v1',
-      SESSION: 'telu_sampah_session_v1',
-      REPORTS: 'telu_sampah_reports_v1',
-      UPVOTES: 'telu_sampah_upvotes_v1',
-      REDEMPTIONS: 'telu_sampah_redemptions_v1',
-      ADMIN_PIN: 'telu-admin',
-      POINTS_PER_REPORT: 10
-    };
+    // =========================================================================
+    // KONFIGURASI SUPABASE
+    // =========================================================================
+    const SUPABASE_URL = 'https://aefyjdrscnqjdqcwqmeu.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_AgWKy-YlSjwES5wZ0vxRcA_S7VBfjf1';
+    const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    const POINTS_PER_REPORT = 10;
 
     const REWARD_CATALOG = [
       {
@@ -508,35 +504,17 @@
     let logoClickTimer = null;
     let typedSecretBuffer = '';
 
-    document.addEventListener('DOMContentLoaded', () => {
+    document.addEventListener('DOMContentLoaded', async () => {
       updateClock();
       setInterval(updateClock, 1000);
       setupStealthShortcuts();
 
-      loadCurrentUser();
-      renderAll();
+      await refreshAll();
+
+      supabaseClient.auth.onAuthStateChange(async () => {
+        await refreshAll();
+      });
     });
-
-    function readJson(key, fallback) {
-      try {
-        const raw = localStorage.getItem(key);
-        return raw ? JSON.parse(raw) : fallback;
-      } catch (err) {
-        console.error('Gagal membaca localStorage:', err);
-        return fallback;
-      }
-    }
-
-    function writeJson(key, value) {
-      try {
-        localStorage.setItem(key, JSON.stringify(value));
-        return true;
-      } catch (err) {
-        console.error('Gagal menyimpan ke localStorage:', err);
-        showToast('Penyimpanan lokal penuh! Hapus beberapa laporan lama atau foto berukuran besar.', true);
-        return false;
-      }
-    }
 
     function updateClock() {
       const now = new Date();
@@ -584,55 +562,63 @@
       document.getElementById('lightbox-img').src = '';
     }
 
-    function loadCurrentUser() {
-      const sessionUserId = localStorage.getItem(DB_KEYS.SESSION);
-      if (!sessionUserId) {
+    async function loadCurrentUser() {
+      const { data: { session } } = await supabaseClient.auth.getSession();
+      if (!session?.user) {
         currentUserId = null;
         currentUserProfile = null;
+        isAdminMode = false;
         return null;
       }
 
-      const users = readJson(DB_KEYS.USERS, []);
-      const found = users.find(u => u.id === sessionUserId);
-      if (!found) {
-        localStorage.removeItem(DB_KEYS.SESSION);
-        currentUserId = null;
-        currentUserProfile = null;
-        return null;
+      currentUserId = session.user.id;
+      const { data: profile, error } = await supabaseClient
+        .from('profiles')
+        .select('id, full_name, student_id, faculty, role, points')
+        .eq('id', currentUserId)
+        .single();
+
+      if (error || !profile) {
+        console.error('Gagal memuat profil:', error);
+        currentUserProfile = {
+          id: currentUserId,
+          name: session.user.user_metadata?.full_name || 'Mahasiswa Tel-U',
+          nim: session.user.user_metadata?.student_id || '-',
+          email: session.user.email || '',
+          faculty: session.user.user_metadata?.faculty || 'Tel-U',
+          role: 'student',
+          points: 0
+        };
+      } else {
+        currentUserProfile = {
+          id: profile.id,
+          name: profile.full_name || 'Mahasiswa Tel-U',
+          nim: profile.student_id || '-',
+          email: session.user.email || '',
+          faculty: profile.faculty || 'Tel-U',
+          role: profile.role || 'student',
+          points: Number(profile.points) || 0
+        };
       }
 
-      currentUserId = found.id;
-      currentUserProfile = {
-        id: found.id,
-        name: found.full_name || 'Mahasiswa Tel-U',
-        nim: found.student_id || '-',
-        email: found.email || '',
-        faculty: found.faculty || 'Tel-U',
-        points: Number(found.points) || 0
-      };
+      if (currentUserProfile.role !== 'admin') {
+        isAdminMode = false;
+      }
 
       return currentUserProfile;
     }
 
-    function addPointsToUser(userId, amount) {
-      const users = readJson(DB_KEYS.USERS, []);
-      const idx = users.findIndex(u => u.id === userId);
-      if (idx === -1) return false;
-      users[idx].points = Math.max(0, (Number(users[idx].points) || 0) + amount);
-      return writeJson(DB_KEYS.USERS, users);
-    }
-
     // =========================================================================
-    // REWARDS & POINTS MODAL
+    // REWARDS & POINTS MODAL (SUPABASE)
     // =========================================================================
-    function openRewardsModal() {
+    async function openRewardsModal() {
       if (!getCurrentUser()) {
         showToast('Silakan login terlebih dahulu untuk melihat poin & menukar hadiah.', true);
         openAuthModal('login');
         return;
       }
-      loadCurrentUser();
-      renderRewardsModal();
+      await loadCurrentUser();
+      await renderRewardsModal();
       document.getElementById('rewards-modal').classList.remove('hidden');
     }
 
@@ -640,8 +626,8 @@
       document.getElementById('rewards-modal').classList.add('hidden');
     }
 
-    function redeemReward(rewardId) {
-      const user = loadCurrentUser();
+    async function redeemReward(rewardId) {
+      const user = await loadCurrentUser();
       if (!user) {
         showToast('Silakan login terlebih dahulu!', true);
         return;
@@ -655,29 +641,39 @@
         return;
       }
 
-      if (!addPointsToUser(user.id, -reward.cost)) return;
-
-      const redemptions = readJson(DB_KEYS.REDEMPTIONS, []);
       const voucherCode = 'TLU-' + Math.random().toString(36).substring(2, 8).toUpperCase();
 
-      redemptions.unshift({
-        id: 'rdm_' + crypto.randomUUID(),
-        user_id: user.id,
-        reward_id: reward.id,
-        reward_title: reward.title,
-        cost: reward.cost,
-        code: voucherCode,
-        created_at: new Date().toISOString()
-      });
+      const { error: updateErr } = await supabaseClient
+        .from('profiles')
+        .update({ points: user.points - reward.cost })
+        .eq('id', user.id);
 
-      writeJson(DB_KEYS.REDEMPTIONS, redemptions);
-      loadCurrentUser();
-      renderAll();
-      renderRewardsModal();
+      if (updateErr) {
+        showToast('Gagal memotong poin: ' + updateErr.message, true);
+        return;
+      }
+
+      const { error: insertErr } = await supabaseClient
+        .from('redemptions')
+        .insert({
+          user_id: user.id,
+          reward_id: reward.id,
+          reward_title: reward.title,
+          cost: reward.cost,
+          voucher_code: voucherCode
+        });
+
+      if (insertErr) {
+        showToast('Gagal mencatat penukaran: ' + insertErr.message, true);
+        return;
+      }
+
+      await refreshAll();
+      await renderRewardsModal();
       showToast(`Berhasil menukar "${reward.title}"! Kode voucher: ${voucherCode}`);
     }
 
-    function renderRewardsModal() {
+    async function renderRewardsModal() {
       const user = getCurrentUser();
       const balanceEl = document.getElementById('modal-points-balance');
       const catalogEl = document.getElementById('rewards-catalog-container');
@@ -703,8 +699,18 @@
         `;
       }).join('');
 
-      const allRedemptions = readJson(DB_KEYS.REDEMPTIONS, []);
-      const myRedemptions = user ? allRedemptions.filter(item => item.user_id === user.id) : [];
+      let myRedemptions = [];
+      if (user) {
+        const { data, error } = await supabaseClient
+          .from('redemptions')
+          .select('id, reward_title, cost, voucher_code, created_at')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: false });
+
+        if (!error && data) {
+          myRedemptions = data;
+        }
+      }
 
       if (myRedemptions.length === 0) {
         historyEl.innerHTML = `<div class="border-2 border-dashed border-[#141413] bg-[#F4F3EE] p-4 text-xs font-mono text-[#575652]">Belum ada hadiah yang ditukarkan.</div>`;
@@ -718,7 +724,7 @@
                   <div class="font-mono text-[10px] text-[#575652]">${new Date(item.created_at).toLocaleString('id-ID')} • -${item.cost} poin</div>
                 </div>
                 <div class="font-mono text-xs font-bold bg-[#141413] text-white px-2.5 py-1 border border-[#141413] select-all">
-                  ${escapeHtml(item.code)}
+                  ${escapeHtml(item.voucher_code)}
                 </div>
               </div>
             `).join('')}
@@ -770,7 +776,6 @@
       if (isAdminMode) {
         exitAdminMode();
       } else {
-        document.getElementById('admin-pin-input').value = '';
         document.getElementById('admin-modal').classList.remove('hidden');
       }
     }
@@ -779,28 +784,35 @@
       document.getElementById('admin-modal').classList.add('hidden');
     }
 
-    function verifyAdminPin(e) {
-      e.preventDefault();
-      const pin = document.getElementById('admin-pin-input').value;
-      if (pin !== DB_KEYS.ADMIN_PIN) {
-        showToast('PIN admin salah.', true);
+    async function verifyAdminAccess() {
+      const user = await loadCurrentUser();
+      if (!user) {
+        closeAdminModal();
+        showToast('Silakan login menggunakan akun admin terlebih dahulu.', true);
+        openAuthModal('login');
+        return;
+      }
+
+      if (user.role !== 'admin') {
+        showToast('Akun ini bukan admin (role di Supabase harus "admin").', true);
         return;
       }
 
       isAdminMode = true;
       closeAdminModal();
-      renderAll();
+      await refreshAll();
       showToast('Panel Admin berhasil dibuka.');
     }
 
     function exitAdminMode() {
       isAdminMode = false;
-      renderAll();
+      renderAdminPanel();
+      renderReportsBoard();
       showToast('Panel Admin ditutup.');
     }
 
     // =========================================================================
-    // STUDENT AUTHENTICATION (LOCAL DATABASE)
+    // STUDENT AUTHENTICATION (SUPABASE AUTH)
     // =========================================================================
     function openAuthModal(tab = 'login') {
       document.getElementById('auth-modal').classList.remove('hidden');
@@ -834,28 +846,28 @@
       }
     }
 
-    function handleStudentLogin(e) {
+    async function handleStudentLogin(e) {
       e.preventDefault();
       const email = document.getElementById('login-identifier').value.trim().toLowerCase();
       const password = document.getElementById('login-password').value;
 
-      const users = readJson(DB_KEYS.USERS, []);
-      const user = users.find(u => u.email.toLowerCase() === email && u.password === password);
+      const { error } = await supabaseClient.auth.signInWithPassword({
+        email,
+        password
+      });
 
-      if (!user) {
-        showToast('Login gagal: email atau kata sandi tidak cocok.', true);
+      if (error) {
+        showToast('Login gagal: ' + error.message, true);
         return;
       }
 
-      localStorage.setItem(DB_KEYS.SESSION, user.id);
       e.target.reset();
       closeAuthModal();
-      loadCurrentUser();
-      renderAll();
+      await refreshAll();
       showToast('Berhasil masuk ke akun mahasiswa!');
     }
 
-    function handleStudentRegister(e) {
+    async function handleStudentRegister(e) {
       e.preventDefault();
 
       const name = document.getElementById('reg-name').value.trim();
@@ -869,46 +881,47 @@
         return;
       }
 
-      const users = readJson(DB_KEYS.USERS, []);
-      if (users.some(u => u.email.toLowerCase() === email)) {
-        showToast('Email sudah terdaftar di local database.', true);
+      const { data, error } = await supabaseClient.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            full_name: name,
+            student_id: nim,
+            faculty
+          }
+        }
+      });
+
+      if (error) {
+        showToast('Pendaftaran gagal: ' + error.message, true);
         return;
       }
 
-      const newUser = {
-        id: 'usr_' + crypto.randomUUID(),
-        full_name: name,
-        student_id: nim,
-        faculty,
-        email,
-        password,
-        points: 0
-      };
-
-      users.push(newUser);
-      if (!writeJson(DB_KEYS.USERS, users)) return;
-
-      localStorage.setItem(DB_KEYS.SESSION, newUser.id);
       e.target.reset();
       closeAuthModal();
-      loadCurrentUser();
-      renderAll();
-      showToast('Akun mahasiswa berhasil dibuat dan masuk otomatis!');
+      await refreshAll();
+
+      if (data.session) {
+        showToast('Akun mahasiswa berhasil dibuat dan masuk otomatis!');
+      } else {
+        showToast('Akun dibuat! Cek email kamu untuk konfirmasi sebelum login.');
+      }
     }
 
-    function handleStudentLogout() {
-      localStorage.removeItem(DB_KEYS.SESSION);
+    async function handleStudentLogout() {
+      await supabaseClient.auth.signOut();
       currentUserId = null;
       currentUserProfile = null;
       isAdminMode = false;
       if (currentBoardTab === 'mine') currentBoardTab = 'public';
 
-      renderAll();
+      await refreshAll();
       showToast('Kamu telah keluar dari akun mahasiswa.');
     }
 
     // =========================================================================
-    // REPORT SUBMISSION (FOTO WAJIB + KOMPRESI RINGAN UNTUK LOCALSTORAGE)
+    // REPORT SUBMISSION (FOTO WAJIB + KOMPRESI RINGAN)
     // =========================================================================
     function compressImageDataUrl(dataUrl, maxWidth = 1024, quality = 0.78) {
       return new Promise((resolve) => {
@@ -955,7 +968,7 @@
       document.getElementById('photo-preview-wrapper').classList.add('hidden');
     }
 
-    function handleReportSubmit(e) {
+    async function handleReportSubmit(e) {
       e.preventDefault();
 
       const user = getCurrentUser();
@@ -980,79 +993,102 @@
         return;
       }
 
-      const rawReports = readJson(DB_KEYS.REPORTS, []);
-      const newReport = {
-        id: 'rep_' + crypto.randomUUID(),
-        user_id: user.id,
-        category,
-        description,
-        location,
-        status: 'pending',
-        created_at: new Date().toISOString(),
-        is_anonymous: isAnonymous,
-        photo_url: uploadedPhotoBase64,
-        upvotes: 0,
-        points_awarded: false
-      };
+      const btn = document.getElementById('submit-report-btn');
+      btn.disabled = true;
+      btn.textContent = 'MENGIRIM LAPORAN...';
 
-      rawReports.unshift(newReport);
-      if (!writeJson(DB_KEYS.REPORTS, rawReports)) return;
+      const { error } = await supabaseClient
+        .from('reports')
+        .insert({
+          user_id: user.id,
+          category,
+          description,
+          location,
+          status: 'pending',
+          is_anonymous: isAnonymous,
+          photo_url: uploadedPhotoBase64,
+          upvotes: 0,
+          points_awarded: false
+        });
+
+      btn.disabled = false;
+      btn.textContent = 'KIRIM FOTO LAPORAN';
+
+      if (error) {
+        showToast('Gagal mengirim laporan: ' + error.message, true);
+        return;
+      }
 
       e.target.reset();
       clearPhoto();
-      renderAll();
-      showToast('Foto laporan berhasil disimpan! Menunggu konfirmasi admin untuk +10 poin.');
+      await refreshAll();
+      showToast('Foto laporan berhasil dikirim! Menunggu konfirmasi admin untuk +10 poin.');
     }
 
     // =========================================================================
-    // ADMIN VERIFICATION & UPVOTES (LOCAL DATABASE)
+    // ADMIN VERIFICATION & UPVOTES (SUPABASE)
     // =========================================================================
-    function adminConfirmReport(reportId) {
+    async function adminConfirmReport(reportId) {
       if (!isAdminMode) {
         showToast('Akses admin ditolak!', true);
         return;
       }
 
-      const rawReports = readJson(DB_KEYS.REPORTS, []);
-      const idx = rawReports.findIndex(r => r.id === reportId);
-      if (idx === -1) return;
+      const target = reports.find(r => r.id === reportId);
+      if (!target) return;
 
-      const report = rawReports[idx];
-      report.status = 'terkonfirmasi';
+      const { error: repErr } = await supabaseClient
+        .from('reports')
+        .update({ status: 'terkonfirmasi', points_awarded: true })
+        .eq('id', reportId);
+
+      if (repErr) {
+        showToast('Gagal konfirmasi laporan: ' + repErr.message, true);
+        return;
+      }
 
       let awardedMsg = '';
-      if (!report.points_awarded) {
-        if (addPointsToUser(report.user_id, DB_KEYS.POINTS_PER_REPORT)) {
-          report.points_awarded = true;
-          awardedMsg = ` Pelapor mendapatkan +${DB_KEYS.POINTS_PER_REPORT} poin!`;
+      if (!target.pointsAwarded) {
+        const { data: ownerProf } = await supabaseClient
+          .from('profiles')
+          .select('points')
+          .eq('id', target.userId)
+          .single();
+
+        if (ownerProf) {
+          await supabaseClient
+            .from('profiles')
+            .update({ points: (Number(ownerProf.points) || 0) + POINTS_PER_REPORT })
+            .eq('id', target.userId);
+          awardedMsg = ` Pelapor mendapatkan +${POINTS_PER_REPORT} poin!`;
         }
       }
 
-      if (!writeJson(DB_KEYS.REPORTS, rawReports)) return;
-
-      loadCurrentUser();
-      renderAll();
+      await refreshAll();
       showToast('Foto laporan dikonfirmasi dan tayang di galeri publik!' + awardedMsg);
     }
 
-    function adminUpdateStatus(reportId, newStatus) {
+    async function adminUpdateStatus(reportId, newStatus) {
       if (!isAdminMode) {
         showToast('Akses admin ditolak!', true);
         return;
       }
 
-      const rawReports = readJson(DB_KEYS.REPORTS, []);
-      const idx = rawReports.findIndex(r => r.id === reportId);
-      if (idx === -1) return;
+      const { error } = await supabaseClient
+        .from('reports')
+        .update({ status: newStatus })
+        .eq('id', reportId);
 
-      rawReports[idx].status = newStatus;
-      if (!writeJson(DB_KEYS.REPORTS, rawReports)) return;
+      if (error) {
+        showToast('Gagal memperbarui status: ' + error.message, true);
+        return;
+      }
 
-      renderAll();
+      await refreshAll();
       showToast('Status laporan berhasil diperbarui.');
     }
 
-    function adminDeleteReport(reportId) {
+    async function adminDeleteReport(reportId) {
       if (!isAdminMode) {
         showToast('Akses admin ditolak!', true);
         return;
@@ -1060,38 +1096,49 @@
 
       if (!confirm('Yakin ingin menghapus laporan ini?')) return;
 
-      const rawReports = readJson(DB_KEYS.REPORTS, []).filter(r => r.id !== reportId);
-      if (!writeJson(DB_KEYS.REPORTS, rawReports)) return;
+      const { error } = await supabaseClient
+        .from('reports')
+        .delete()
+        .eq('id', reportId);
 
-      renderAll();
+      if (error) {
+        showToast('Gagal menghapus laporan: ' + error.message, true);
+        return;
+      }
+
+      await refreshAll();
       showToast('Laporan berhasil dihapus.');
     }
 
-    function upvoteReport(reportId) {
+    async function upvoteReport(reportId) {
       if (!currentUserId) {
         showToast('Silakan login terlebih dahulu!', true);
         openAuthModal('login');
         return;
       }
 
-      const upvotesMap = readJson(DB_KEYS.UPVOTES, {});
-      const voteKey = `${currentUserId}:${reportId}`;
-      if (upvotesMap[voteKey]) {
-        showToast('Kamu sudah memberikan dukungan untuk laporan ini.', true);
+      const { error: voteErr } = await supabaseClient
+        .from('report_upvotes')
+        .insert({ report_id: reportId, user_id: currentUserId });
+
+      if (voteErr) {
+        if (voteErr.code === '23505') {
+          showToast('Kamu sudah memberikan dukungan untuk laporan ini.', true);
+        } else {
+          showToast('Gagal memberi dukungan: ' + voteErr.message, true);
+        }
         return;
       }
 
-      const rawReports = readJson(DB_KEYS.REPORTS, []);
-      const idx = rawReports.findIndex(r => r.id === reportId);
-      if (idx === -1) return;
+      const target = reports.find(r => r.id === reportId);
+      const nextVotes = (target ? target.upvotes : 0) + 1;
 
-      rawReports[idx].upvotes = (Number(rawReports[idx].upvotes) || 0) + 1;
-      upvotesMap[voteKey] = true;
+      await supabaseClient
+        .from('reports')
+        .update({ upvotes: nextVotes })
+        .eq('id', reportId);
 
-      if (!writeJson(DB_KEYS.REPORTS, rawReports)) return;
-      writeJson(DB_KEYS.UPVOTES, upvotesMap);
-
-      renderAll();
+      await refreshAll();
       showToast('Dukungan berhasil ditambahkan!');
     }
 
@@ -1105,45 +1152,46 @@
         return;
       }
       currentBoardTab = tab;
-      renderAll();
+      renderReportsBoard();
     }
 
-    function loadReportsFromLocal() {
-      const rawReports = readJson(DB_KEYS.REPORTS, []);
-      const users = readJson(DB_KEYS.USERS, []);
-      const profileMap = {};
+    async function loadReportsFromSupabase() {
+      const { data, error } = await supabaseClient
+        .from('reports')
+        .select('id, user_id, category, description, location, status, created_at, is_anonymous, photo_url, upvotes, points_awarded, profiles(full_name, student_id, faculty)')
+        .order('created_at', { ascending: false });
 
-      users.forEach(u => {
-        profileMap[u.id] = u;
-      });
+      if (error) {
+        console.error('Gagal memuat laporan dari Supabase:', error);
+        reports = [];
+        return;
+      }
 
-      reports = rawReports.map(r => {
-        const profile = profileMap[r.user_id];
-        return {
-          id: r.id,
-          userId: r.user_id,
-          category: r.category,
-          description: r.description,
-          location: r.location,
-          status: r.status,
-          reporterName: r.is_anonymous
-            ? 'Mahasiswa Tel-U (Anonim)'
-            : profile?.full_name || 'Mahasiswa Tel-U',
-          reporterNim: r.is_anonymous
-            ? '-'
-            : profile?.student_id || '-',
-          reporterFaculty: profile?.faculty || 'Telkom University',
-          isAnonymous: Boolean(r.is_anonymous),
-          createdAt: new Date(r.created_at).toLocaleString('id-ID'),
-          photo: r.photo_url || '',
-          upvotes: Number(r.upvotes) || 0,
-          pointsAwarded: Boolean(r.points_awarded)
-        };
-      });
+      reports = (data || []).map(r => ({
+        id: r.id,
+        userId: r.user_id,
+        category: r.category,
+        description: r.description,
+        location: r.location,
+        status: r.status,
+        reporterName: r.is_anonymous
+          ? 'Mahasiswa Tel-U (Anonim)'
+          : r.profiles?.full_name || 'Mahasiswa Tel-U',
+        reporterNim: r.is_anonymous
+          ? '-'
+          : r.profiles?.student_id || '-',
+        reporterFaculty: r.profiles?.faculty || 'Telkom University',
+        isAnonymous: Boolean(r.is_anonymous),
+        createdAt: new Date(r.created_at).toLocaleString('id-ID'),
+        photo: r.photo_url || '',
+        upvotes: Number(r.upvotes) || 0,
+        pointsAwarded: Boolean(r.points_awarded)
+      }));
     }
 
-    function renderAll() {
-      loadReportsFromLocal();
+    async function refreshAll() {
+      await loadCurrentUser();
+      await loadReportsFromSupabase();
       renderHeaderAuth();
       renderStats();
       renderAdminPanel();
@@ -1167,7 +1215,7 @@
           <div class="bg-[#F4F3EE] border-2 border-[#141413] px-3 py-1.5 flex items-center gap-2.5">
             <div>
               <div class="font-bold text-xs leading-tight">
-                ${escapeHtml(user.name)}
+                ${escapeHtml(user.name)} ${user.role === 'admin' ? '<span class="text-[#1D4ED8] font-mono">[ADMIN]</span>' : ''}
               </div>
               <div class="font-mono text-[10px] text-[#575652]">
                 NIM: ${escapeHtml(user.nim)} • <span class="text-[#D97706] font-bold">${user.points} POIN</span>
@@ -1249,7 +1297,7 @@
                 </div>
                 <div class="p-3.5 pt-0 flex gap-2">
                   <button type="button" onclick="adminConfirmReport('${r.id}')" class="flex-1 brutal-btn bg-[#15803D] text-white py-2 px-2 font-mono text-xs font-bold cursor-pointer">
-                    KONFIRMASI (+${DB_KEYS.POINTS_PER_REPORT} POIN)
+                    KONFIRMASI (+${POINTS_PER_REPORT} POIN)
                   </button>
                   <button type="button" onclick="adminDeleteReport('${r.id}')" class="brutal-btn bg-white border-2 border-[#C8102E] text-[#C8102E] py-2 px-3 font-mono text-xs font-bold cursor-pointer">
                     HAPUS
@@ -1344,7 +1392,7 @@
                         ${escapeHtml(r.category)}
                       </div>
                       ${r.pointsAwarded ? `
-                        <span class="font-mono text-[10px] font-bold text-[#D97706]">+${DB_KEYS.POINTS_PER_REPORT} POIN</span>
+                        <span class="font-mono text-[10px] font-bold text-[#D97706]">+${POINTS_PER_REPORT} POIN</span>
                       ` : ''}
                     </div>
                     <h3 class="font-bold text-base leading-snug">
